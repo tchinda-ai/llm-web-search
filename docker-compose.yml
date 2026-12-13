@@ -5,9 +5,20 @@ services:
     image: searxng/searxng:latest
     container_name: searxng
     volumes:
-      - ./searxng:/etc/searxng:ro
+      - ./searxng/settings.yml.template:/etc/searxng/settings.yml.template:ro
+    env_file:
+      - .env
     environment:
       - SEARXNG_BASE_URL=http://searxng:8080
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        sed -e "s|__DATAIMPULSE_USER__|$$DATAIMPULSE_USER|g" \
+            -e "s|__DATAIMPULSE_PASS__|$$DATAIMPULSE_PASS|g" \
+            /etc/searxng/settings.yml.template > /etc/searxng/settings.yml
+        exec /usr/local/searxng/dockerfiles/docker-entrypoint.sh "$$@"
+      - --
     ports:
       - "8086:8080"
     healthcheck:

@@ -1,4 +1,4 @@
-# SearXNG minimal configuration for local Docker use
+# SearXNG configuration template — rendered at container startup from .env
 use_default_settings: true
 
 server:
@@ -27,9 +27,9 @@ outgoing:
   connect_timeout: 15.0
   proxies:
     "all://":
-      - http://54fbdf522c44f7953be6__cr.fr:cafb6648b70eddf4@gw.dataimpulse.com:823
-      - http://54fbdf522c44f7953be6__cr.us:cafb6648b70eddf4@gw.dataimpulse.com:823
-      - http://54fbdf522c44f7953be6:cafb6648b70eddf4@gw.dataimpulse.com:823
+      - http://__DATAIMPULSE_USER____cr.fr:__DATAIMPULSE_PASS__@gw.dataimpulse.com:823
+      - http://__DATAIMPULSE_USER____cr.us:__DATAIMPULSE_PASS__@gw.dataimpulse.com:823
+      - http://__DATAIMPULSE_USER__:__DATAIMPULSE_PASS__@gw.dataimpulse.com:823
 
 botdetection:
   ip_lists:

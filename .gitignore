@@ -181,3 +181,6 @@ pyrightconfig.json
 /graphify-out/.graphify_*
 /graphify-out/cache
 /graphify-out/graph.html
+
+# SearXNG rendered config (contains proxy credentials from .env)
+searxng/settings.yml
