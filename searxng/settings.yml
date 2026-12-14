@@ -1,4 +1,4 @@
-# SearXNG configuration template — rendered at container startup from .env
+# SearXNG minimal configuration for local Docker use
 use_default_settings: true
 
 server:

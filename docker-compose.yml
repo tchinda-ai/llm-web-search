@@ -5,19 +5,26 @@ services:
     image: searxng/searxng:latest
     container_name: searxng
     volumes:
-      - ./searxng/settings.yml.template:/etc/searxng/settings.yml.template:ro
+      - ./searxng/settings.yml:/tmp/settings.yml.template:ro
     env_file:
       - .env
     environment:
       - SEARXNG_BASE_URL=http://searxng:8080
+      - SEARXNG_SETTINGS_PATH=/tmp/settings.yml
     entrypoint:
       - /bin/sh
       - -c
       - |
         sed -e "s|__DATAIMPULSE_USER__|$$DATAIMPULSE_USER|g" \
             -e "s|__DATAIMPULSE_PASS__|$$DATAIMPULSE_PASS|g" \
-            /etc/searxng/settings.yml.template > /etc/searxng/settings.yml
-        exec /usr/local/searxng/dockerfiles/docker-entrypoint.sh "$$@"
+            /tmp/settings.yml.template > /tmp/settings.yml
+        if [ -x /usr/local/searxng/entrypoint.sh ]; then
+          exec /usr/local/searxng/entrypoint.sh "$$@"
+        elif [ -x /entrypoint.sh ]; then
+          exec /entrypoint.sh "$$@"
+        else
+          exec /usr/local/searxng/.venv/bin/granian searx.webapp:app
+        fi
       - --
     ports:
       - "8086:8080"
