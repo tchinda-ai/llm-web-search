@@ -23,7 +23,7 @@ from typing import Generator
 
 from flask import Flask, Response, jsonify, request, stream_with_context
 
-from core.config import NVIDIA_API_KEY, NVIDIA_MODEL, SEARXNG_URL
+from core.config import NVIDIA_API_KEY, NVIDIA_MODEL, SEARCH_PROVIDER, SEARXNG_URL, SERPER_API_KEY
 from core.crawler import build_context_from_crawl, crawl_webpages
 from core.llm import call_llm, extract_events, is_event_query, generate_search_variants
 from core.search import enrich_query, get_web_urls, get_web_urls_multi
@@ -58,7 +58,7 @@ def _run_pipeline(prompt: str) -> tuple[str, list[str]]:
         RuntimeError: SearXNG network/timeout error.
     """
     variants = generate_search_variants(prompt)
-    all_queries = [prompt] + variants
+    all_queries = variants + [prompt]
     enriched_queries = [enrich_query(q) for q in all_queries]
     urls, snippet_context = get_web_urls_multi(queries=enriched_queries)  # may raise
     crawl_results = asyncio.run(crawl_webpages(urls=urls, prompt=prompt))
@@ -84,9 +84,12 @@ def health():
             "api_key_configured": true
         }
     """
+    active_provider = "serper" if (SEARCH_PROVIDER == "serper" or (SEARCH_PROVIDER != "searxng" and SERPER_API_KEY)) else "searxng"
     return jsonify({
         "status": "ok",
         "model": NVIDIA_MODEL,
+        "search_provider": active_provider,
+        "serper_configured": bool(SERPER_API_KEY),
         "searxng_url": SEARXNG_URL,
         "api_key_configured": bool(NVIDIA_API_KEY),
     })
