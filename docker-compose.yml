@@ -1,7 +1,9 @@
 services:
 
-  # ── SearXNG — self-hosted meta search engine ───────────────────────────────
+  # ── SearXNG — legacy optional fallback (opt-in via --profile legacy-searxng) ─
   searxng:
+    profiles:
+      - legacy-searxng
     image: searxng/searxng:latest
     container_name: searxng
     volumes:
@@ -61,9 +63,6 @@ services:
       timeout: 10s
       retries: 3
       start_period: 20s
-    depends_on:
-      searxng:
-        condition: service_healthy
     restart: unless-stopped
     networks:
       - tchinda-ai
@@ -95,9 +94,6 @@ services:
       timeout: 10s
       retries: 3
       start_period: 15s
-    depends_on:
-      searxng:
-        condition: service_healthy
     restart: unless-stopped
     networks:
       tchinda-ai:

@@ -16,7 +16,73 @@ from datetime import datetime
 from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
 
-from .config import SEARXNG_URL
+from .config import SEARCH_PROVIDER, SEARXNG_URL, SERPER_API_KEY
+
+
+def _use_serper() -> bool:
+    """Returns True when Serper.dev should be used as the search backend."""
+    if SEARCH_PROVIDER == "searxng":
+        return False
+    if SEARCH_PROVIDER == "serper":
+        if not SERPER_API_KEY:
+            raise RuntimeError("SEARCH_PROVIDER=serper requires SERPER_API_KEY to be set in .env")
+        return True
+    return bool(SERPER_API_KEY)
+
+
+_SERPER_CM_MARKERS = (
+    "cameroon", "cameroun", "douala", "yaounde", "yaoundé", "buea", "bamenda",
+    "bafoussam", "garoua", "limbe", "kribi", "maroua", "ngaoundere", "ngaoundéré",
+    "dschang", "edea", "édéa", "ebolowa", "bertoua",
+)
+
+_SERPER_FR_MARKERS = (
+    "cameroun", "yaoundé", "conférence", "salon", "forum", "atelier",
+    "webinaire", "foire", "formation", "sommet", "en ligne", "culturel", "agricole",
+)
+
+
+def _fetch_serper_results(clean_query: str, num_results: int = 10) -> list[dict]:
+    """Queries Serper.dev Google SERP API and returns normalized search result dicts."""
+    q_lower = clean_query.lower()
+    payload: dict = {
+        "q": clean_query,
+        "num": min(max(num_results, 1), 10),
+        "hl": "fr" if any(m in q_lower for m in _SERPER_FR_MARKERS) else "en",
+    }
+    if any(m in q_lower for m in _SERPER_CM_MARKERS):
+        payload["gl"] = "cm"
+
+    print(f"Querying Serper.dev (gl={payload.get('gl', 'global')}, hl={payload['hl']}): {clean_query}")
+
+    req = urllib.request.Request(
+        "https://google.serper.dev/search",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "X-API-KEY": SERPER_API_KEY,
+            "Content-Type": "application/json",
+            "User-Agent": "llm-web-search/1.0",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+
+    normalized: list[dict] = []
+    for item in data.get("organic", []):
+        url = item.get("link", "")
+        if not url:
+            continue
+        snippet = item.get("snippet", "")
+        date_str = item.get("date", "")
+        if date_str and date_str not in snippet:
+            snippet = f"[{date_str}] {snippet}".strip()
+        normalized.append({
+            "url": url,
+            "title": item.get("title", ""),
+            "content": snippet,
+        })
+    return normalized
 
 
 def enrich_query(prompt: str) -> str:
@@ -30,7 +96,8 @@ def enrich_query(prompt: str) -> str:
     if re.search(r'\b202[4-9]\b', prompt):
         return prompt
 
-    year = datetime.now().year
+    now = datetime.now()
+    year = now.year + 1 if now.month == 12 else now.year
     time_keywords = [
         "latest", "upcoming", "current", "top", "best", "new",
         "events", "news", "recently", "this year",
@@ -155,6 +222,8 @@ def get_web_urls(search_term: str, num_results: int = 15) -> tuple[list[str], st
         "culture.gouv.fr", "gouv.fr",
         # Generic explainers & non-African media portals
         "livescience.com", "theculturefactor.com", "radiofrance.fr", "mdpi.com",
+        "dle.rae.es", "blogspot.com", "walmart.com", "walmart.ca",
+        "mountainproject.com", "deepl.com", "isitnearme.com",
         # Non-event media, movies & video game release calendars
         "rottentomatoes.com", "moviefone.com", "imdb.com", "fandango.com",
         "sensacine.com", "warnerbros.com", "sky.com", "wavy.com", "whro.org",
@@ -176,26 +245,32 @@ def get_web_urls(search_term: str, num_results: int = 15) -> tuple[list[str], st
         if not clean_query:
             clean_query = search_term
 
-        params = urllib.parse.urlencode({
-            "q": clean_query,
-            "format": "json",
-            "language": "all",
-            "engines": "google,bing,yahoo,google news",
-        })
-        req_url = f"{SEARXNG_URL}/search?{params}"
-        print(f"Querying SearXNG: {req_url}")
+        if _use_serper():
+            provider_name = "Serper.dev"
+            raw_hits = _fetch_serper_results(clean_query, num_results=num_results)
+        else:
+            provider_name = "SearXNG"
+            params = urllib.parse.urlencode({
+                "q": clean_query,
+                "format": "json",
+                "language": "all",
+                "engines": "google,bing,yahoo,google news",
+            })
+            req_url = f"{SEARXNG_URL}/search?{params}"
+            print(f"Querying SearXNG: {req_url}")
 
-        # Throttling Safety: Jitter between sequential searches
-        time.sleep(random.uniform(2.5, 4.0))
+            # Throttling Safety: Jitter between sequential searches
+            time.sleep(random.uniform(2.5, 4.0))
 
-        req = urllib.request.Request(req_url, headers={"User-Agent": "llm-web-search/1.0"})
-        with urllib.request.urlopen(req, timeout=28) as resp:
-            data = json.loads(resp.read().decode())
+            req = urllib.request.Request(req_url, headers={"User-Agent": "llm-web-search/1.0"})
+            with urllib.request.urlopen(req, timeout=28) as resp:
+                data = json.loads(resp.read().decode())
 
-        if data.get("unresponsive_engines"):
-            print(f"SearXNG unresponsive engines: {data['unresponsive_engines']}")
+            if data.get("unresponsive_engines"):
+                print(f"SearXNG unresponsive engines: {data['unresponsive_engines']}")
 
-        raw_hits = data.get("results", [])
+            raw_hits = data.get("results", [])
+
         valid_results = []
         for r in raw_hits:
             clean_url = sanitize_url(r.get("url", ""), discard_domains)
@@ -205,14 +280,14 @@ def get_web_urls(search_term: str, num_results: int = 15) -> tuple[list[str], st
                 if _is_relevant_result(r_copy, clean_query):
                     valid_results.append(r_copy)
 
-        print(f"SearXNG raw hits: {len(raw_hits)}, relevant after filter: {len(valid_results)}")
+        print(f"{provider_name} raw hits: {len(raw_hits)}, relevant after filter: {len(valid_results)}")
         raw_results = valid_results[:num_results]
 
         if not raw_results:
-            raise ValueError("SearXNG returned no results for this query. Try rephrasing.")
+            raise ValueError(f"{provider_name} returned no results for this query. Try rephrasing.")
 
         urls = [r["url"] for r in raw_results]
-        print(f"Found {len(urls)} URLs from SearXNG")
+        print(f"Found {len(urls)} URLs from {provider_name}")
 
         # Build snippet context: used as a fast first-pass context layer.
         snippet_parts = [

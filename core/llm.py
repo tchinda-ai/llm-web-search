@@ -8,6 +8,7 @@ extract_events() returns a plain dict — each client renders it as needed.
 
 import json
 import time
+from datetime import date
 from typing import Generator
 
 from openai import OpenAI
@@ -129,9 +130,10 @@ def extract_events(context: str, prompt: str) -> dict:
     if not NVIDIA_API_KEY:
         return {"events": [], "error": "NVIDIA_API_KEY is not set."}
 
+    today_str = date.today().isoformat()
     messages = [
         {"role": "system", "content": event_system_prompt},
-        {"role": "user", "content": f"Context:\n{context}\n\nQuery: {prompt}"},
+        {"role": "user", "content": f"Today's date: {today_str}\n\nContext:\n{context}\n\nQuery: {prompt}"},
     ]
 
     try:

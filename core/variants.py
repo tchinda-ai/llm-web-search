@@ -153,9 +153,20 @@ def generate_deterministic_variants(prompt: str) -> list[str]:
     clean_prompt = prompt.strip()
     p_lower = clean_prompt.lower()
 
-    # Detect target year
+    # Detect target year(s) — roll into next year during Nov/Dec so upcoming Q1 events are discovered
     year_match = re.search(r'\b202[4-9]\b', p_lower)
-    year = year_match.group(0) if year_match else str(datetime.now().year)
+    if year_match:
+        years = [year_match.group(0)] * 4
+    else:
+        now = datetime.now()
+        cur_y = str(now.year)
+        next_y = str(now.year + 1)
+        if now.month == 12:
+            years = [next_y, next_y, next_y, cur_y]
+        elif now.month == 11:
+            years = [cur_y, next_y, cur_y, next_y]
+        else:
+            years = [cur_y] * 4
 
     # Detect city / region
     detected_city = None
@@ -196,19 +207,18 @@ def generate_deterministic_variants(prompt: str) -> list[str]:
             terms = list(vertical_terms["en"])
             if city_key == "buea" and detected_vertical == "technology":
                 terms[0] = "Silicon Mountain tech"
-            return [f'{term} "{city_label}" {year}' for term in terms[:4]]
+            return [f'{term} "{city_label}" {years[i]}' for i, term in enumerate(terms[:4])]
 
         # Francophone / Bilingual cities: 3 French + 1 English variant
         fr_terms = vertical_terms["fr"][:3]
         en_term = vertical_terms["en"][0]
-        variants = [f'{term} "{city_label}" {year}' for term in fr_terms]
-        variants.append(f'{en_term} "{city_label}" {year}')
-        return variants
+        combined_terms = fr_terms + [en_term]
+        return [f'{term} "{city_label}" {years[i]}' for i, term in enumerate(combined_terms)]
 
     # CASE 2: Online / Global Discovery (Matches specific keyword rules)
     for pattern, templates in KEYWORD_RULES:
         if re.search(pattern, p_lower):
-            results = [t.format(year=year) for t in templates[:4]]
+            results = [t.format(year=years[i]) for i, t in enumerate(templates[:4])]
             return results
 
     # CASE 3: General National (Cameroon) or Fallback
@@ -216,14 +226,14 @@ def generate_deterministic_variants(prompt: str) -> list[str]:
     topic_en = detected_vertical
     if detected_vertical == "culture":
         return [
-            f'festival culturel "Cameroun" {year}',
-            f'culture event "Cameroon" {year}',
-            f'festival concert "Douala" {year}',
-            f'exposition culturelle "Yaoundé" {year}'
+            f'festival culturel "Cameroun" {years[0]}',
+            f'culture event "Cameroon" {years[1]}',
+            f'festival concert "Douala" {years[2]}',
+            f'exposition culturelle "Yaoundé" {years[3]}'
         ]
     return [
-        f'conférence {topic_fr} "Cameroun" {year}',
-        f'{topic_en} conference "Cameroon" {year}',
-        f'salon forum {topic_fr} "Douala" {year}',
-        f'{topic_en} event "Yaoundé" {year}'
+        f'conférence {topic_fr} "Cameroun" {years[0]}',
+        f'{topic_en} conference "Cameroon" {years[1]}',
+        f'salon forum {topic_fr} "Douala" {years[2]}',
+        f'{topic_en} event "Yaoundé" {years[3]}'
     ]

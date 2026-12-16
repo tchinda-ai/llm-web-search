@@ -108,7 +108,7 @@ async def run() -> None:
     if prompt and go:
         if is_web_search:
             variants = generate_search_variants(prompt)
-            all_queries = [prompt] + variants
+            all_queries = variants + [prompt]
             enriched_queries = [enrich_query(q) for q in all_queries]
 
             try:
