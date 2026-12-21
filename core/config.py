@@ -8,11 +8,10 @@ os.environ directly — they always get values through this module.
 import os
 
 NVIDIA_API_KEY: str = os.environ.get("NVIDIA_API_KEY", "")
-NVIDIA_MODEL: str = os.environ.get("NVIDIA_MODEL", "qwen/qwen4-35b-a3b")
+NVIDIA_MODEL: str = os.environ.get("NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
 _DEFAULT_FALLBACK_MODELS: str = (
     "nvidia/nemotron-3.5-lightning-30b-a3b,"
-    "minimaxai/minimax-m3.1-flash,"
-    "google/gemma-3-12b-it"
+    "qwen/qwen4-35b-a3b"
 )
 NVIDIA_FALLBACK_MODELS: list[str] = [
     m.strip()

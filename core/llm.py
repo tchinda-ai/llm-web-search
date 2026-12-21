@@ -177,14 +177,16 @@ def extract_events(context: str, prompt: str) -> dict:
 
         try:
             # Use streaming internally to keep the HTTP connection alive and prevent
-            # NVIDIA NIM API gateway HTTP 504 timeouts on long reasoning/JSON generations.
+            # NVIDIA NIM API gateway HTTP 504 timeouts. Disable verbose thinking traces
+            # so models emit direct JSON instead of exhausting max_tokens in prose.
             stream = _nvidia_client().chat.completions.create(
                 model=model_name,
                 messages=messages,
                 temperature=0.1,   # deterministic JSON output
                 top_p=0.7,
-                max_tokens=6144,   # enough headroom for reasoning tokens + multi-event bilingual JSON
+                max_tokens=6144,   # enough headroom for multi-event bilingual JSON
                 stream=True,
+                extra_body={"chat_template_kwargs": {"enable_thinking": False}},
             )
             for chunk in stream:
                 if not chunk.choices:
@@ -198,7 +200,9 @@ def extract_events(context: str, prompt: str) -> dict:
                 if getattr(delta, "reasoning_content", None):
                     reasoning_parts.append(delta.reasoning_content)
 
-            raw: str = ("".join(content_parts).strip() or "".join(reasoning_parts).strip())
+            content_text = "".join(content_parts).strip()
+            reasoning_text = "".join(reasoning_parts).strip()
+            raw: str = content_text or (reasoning_text if '"events"' in reasoning_text else "")
             if not raw:
                 last_error = f"Model '{model_name}' returned empty content (finish_reason={finish_reason})"
                 print(f"Event extractor warning: {last_error}")
@@ -208,17 +212,22 @@ def extract_events(context: str, prompt: str) -> dict:
 
             print(f"Event extractor [{model_name}] raw ({len(raw)} chars): {raw[:200]}")
 
+            # Strip <think>...</think> blocks if a model emits inline thinking tags
+            raw_clean = re.sub(r'<think>[\s\S]*?</think>', '', raw).strip()
+
             # Robustly extract JSON if wrapped in markdown code fences or conversational text
-            json_match = re.search(r'\{.*\}', raw, re.DOTALL)
+            json_match = re.search(r'\{\s*"events"[\s\S]*\}', raw_clean)
+            if not json_match:
+                json_match = re.search(r'\{.*\}', raw_clean, re.DOTALL)
             if json_match:
                 raw_json = json_match.group(0)
-            elif raw.startswith("```"):
-                raw_json = raw.split("```")[1]
+            elif raw_clean.startswith("```"):
+                raw_json = raw_clean.split("```")[1]
                 if raw_json.startswith("json"):
                     raw_json = raw_json[4:]
                 raw_json = raw_json.strip()
             else:
-                raw_json = raw
+                raw_json = raw_clean
 
             data = json.loads(raw_json)
             events = data.get("events", [])
