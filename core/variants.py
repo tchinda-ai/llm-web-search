@@ -26,7 +26,7 @@ KEYWORD_RULES = [
         [
             "bootcamp code en ligne Cameroun {year}",
             "online coding bootcamps Africa {year}",
-            "virtual developer bootcamp {year} registration",
+            "virtual software coding bootcamp {year}",
             "formation programmation web Cameroun {year}"
         ]
     ),

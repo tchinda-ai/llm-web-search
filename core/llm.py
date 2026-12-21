@@ -257,13 +257,16 @@ def deduplicate_events(events: list[dict]) -> list[dict]:
     Clusters events by normalized core English title and start month/year.
     If duplicates exist, preserves the record with the longest description/highest confidence.
     """
+    import re
     seen: dict[str, dict] = {}
     for ev in events:
         title = ev.get("title", "")
         # Extract English part if formatted as [en] ... [fr] ...
         en_part = title.split("[fr]")[0].replace("[en]", "").strip() if "[en]" in title else title
-        # Strip marketing slogans, themes, or subtitles
+        # Strip marketing slogans, themes, subtitles, and edition suffixes (e.g. "7th Edition", "8ème édition")
         core_title = en_part.split(" - ")[0].split(" — ")[0].split(":")[0].strip().lower()
+        core_title = re.sub(r'\b\d+(?:st|nd|rd|th|e|er|re|ème|eme)?\s+[ée]dition\b', '', core_title, flags=re.IGNORECASE)
+        core_title = re.sub(r'\s+', ' ', core_title).strip(" -–—")
         # Extract YYYY-MM
         starts_at = ev.get("starts_at_raw", "")
         month_key = starts_at[:7] if len(starts_at) >= 7 else starts_at

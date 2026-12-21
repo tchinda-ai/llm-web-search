@@ -231,8 +231,14 @@ def get_web_urls(search_term: str, num_results: int = 15) -> tuple[list[str], st
         "movieinsider.com", "ign.com", "globaltv.com", "globalplayer.com",
         # Car auctions & non-tech / non-business aggregators
         "wynnresorts.com", "broadarrowauctions.com",
-        # Low quality aggregators and scrapers
+        # Low quality / predatory conference-alert aggregators and scrapers
         "theupcoming.co.uk", "upcoming.org", "whats-on.co.uk",
+        "academicworldresearch.org", "conferencealerts.co.in",
+        "internationalconferencealerts.com", "allconferencealert.com",
+        "conferencealerts.com", "worldconferencealerts.com",
+        "conferenceineurope.net",
+        # Non-software real-estate developer bootcamps
+        "endure-group.com",
         # Consistently timing out on Crawl4AI / geo-blocked
         "allconferencealert.net", "conferencelists.com",
         "yesinvestafrica.com",
