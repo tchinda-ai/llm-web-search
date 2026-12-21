@@ -13,7 +13,7 @@ from typing import Generator
 
 from openai import OpenAI
 
-from .config import NVIDIA_API_KEY, NVIDIA_MODEL
+from .config import NVIDIA_API_KEY, NVIDIA_FALLBACK_MODELS, NVIDIA_MODEL
 from .prompts import event_system_prompt, system_prompt, query_expansion_prompt
 
 # Event-related keywords used to detect whether a query targets events.
@@ -39,12 +39,26 @@ def is_event_query(prompt: str) -> bool:
 
 
 def _nvidia_client() -> OpenAI:
-    """Returns an OpenAI client pointed at the NVIDIA NIM endpoint."""
+    """Returns an OpenAI client pointed at the NVIDIA NIM endpoint.
+
+    With stream=True, timeout=45.0 acts as the per-chunk read timeout:
+    active streams can run longer than 45s, while stalled/queued backends
+    fail fast enough to fail over cleanly within Gunicorn's worker timeout.
+    """
     return OpenAI(
         base_url="https://integrate.api.nvidia.com/v1",
         api_key=NVIDIA_API_KEY,
-        timeout=90.0,
+        timeout=45.0,
     )
+
+
+def _candidate_models() -> list[str]:
+    """Returns the ordered, deduplicated list of primary + fallback NVIDIA models."""
+    models: list[str] = []
+    for m in [NVIDIA_MODEL, *NVIDIA_FALLBACK_MODELS]:
+        if m and m not in models:
+            models.append(m)
+    return models
 
 
 def _create_completion_with_retry(client: OpenAI, **kwargs):
@@ -98,18 +112,32 @@ def call_llm(
     else:
         messages = [{"role": "user", "content": prompt}]
 
-    response = _nvidia_client().chat.completions.create(
-        model=NVIDIA_MODEL,
-        messages=messages,
-        temperature=0.2,
-        top_p=0.7,
-        max_tokens=1024,
-        stream=True,
-    )
+    last_exc: Exception | None = None
+    for idx, model_name in enumerate(_candidate_models()):
+        yielded = False
+        try:
+            response = _nvidia_client().chat.completions.create(
+                model=model_name,
+                messages=messages,
+                temperature=0.2,
+                top_p=0.7,
+                max_tokens=1024,
+                stream=True,
+            )
+            for chunk in response:
+                if chunk.choices and chunk.choices[0].delta.content is not None:
+                    yielded = True
+                    yield chunk.choices[0].delta.content
+            return
+        except Exception as exc:
+            last_exc = exc
+            if yielded:
+                raise
+            print(f"LLM stream failed on '{model_name}' ({exc}). Failing over ({idx + 1}/{len(_candidate_models())})...")
+            continue
 
-    for chunk in response:
-        if chunk.choices and chunk.choices[0].delta.content is not None:
-            yield chunk.choices[0].delta.content
+    if last_exc:
+        raise last_exc
 
 
 def extract_events(context: str, prompt: str) -> dict:
@@ -137,83 +165,82 @@ def extract_events(context: str, prompt: str) -> dict:
         {"role": "user", "content": f"Today's date: {today_str}\n\nContext:\n{context}\n\nQuery: {prompt}"},
     ]
 
-    try:
-        # Use streaming internally to keep the HTTP connection alive and prevent
-        # NVIDIA NIM API gateway HTTP 504 timeouts on long reasoning/JSON generations.
+    import re
+
+    candidates = _candidate_models()
+    last_error = "No candidate models configured."
+
+    for idx, model_name in enumerate(candidates):
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
         finish_reason = None
 
-        max_retries = 3
-        for attempt in range(max_retries):
-            content_parts.clear()
-            reasoning_parts.clear()
-            finish_reason = None
-            try:
-                stream = _nvidia_client().chat.completions.create(
-                    model=NVIDIA_MODEL,
-                    messages=messages,
-                    temperature=0.1,   # deterministic JSON output
-                    top_p=0.7,
-                    max_tokens=3072,   # enough for structured event lists without runaway thinking
-                    stream=True,
-                )
-                for chunk in stream:
-                    if not chunk.choices:
-                        continue
-                    choice = chunk.choices[0]
-                    if choice.finish_reason:
-                        finish_reason = choice.finish_reason
-                    delta = choice.delta
-                    if getattr(delta, "content", None):
-                        content_parts.append(delta.content)
-                    if getattr(delta, "reasoning_content", None):
-                        reasoning_parts.append(delta.reasoning_content)
-                break
-            except Exception as exc:
-                err_str = str(exc)
-                is_transient = any(msg in err_str for msg in [
-                    "Connection", "RemoteDisconnected", "timeout", "timed out",
-                    "500", "502", "503", "504", "RateLimitError", "429"
-                ])
-                if attempt < max_retries - 1 and is_transient:
-                    sleep_secs = 2 * (attempt + 1)
-                    print(f"NVIDIA API transient error ({err_str}). Retrying in {sleep_secs}s (attempt {attempt + 1}/{max_retries})...")
-                    time.sleep(sleep_secs)
+        try:
+            # Use streaming internally to keep the HTTP connection alive and prevent
+            # NVIDIA NIM API gateway HTTP 504 timeouts on long reasoning/JSON generations.
+            stream = _nvidia_client().chat.completions.create(
+                model=model_name,
+                messages=messages,
+                temperature=0.1,   # deterministic JSON output
+                top_p=0.7,
+                max_tokens=6144,   # enough headroom for reasoning tokens + multi-event bilingual JSON
+                stream=True,
+            )
+            for chunk in stream:
+                if not chunk.choices:
                     continue
-                raise
+                choice = chunk.choices[0]
+                if choice.finish_reason:
+                    finish_reason = choice.finish_reason
+                delta = choice.delta
+                if getattr(delta, "content", None):
+                    content_parts.append(delta.content)
+                if getattr(delta, "reasoning_content", None):
+                    reasoning_parts.append(delta.reasoning_content)
 
-        raw: str = ("".join(content_parts).strip() or "".join(reasoning_parts).strip())
-        if not raw:
-            print(f"Event extractor warning: Model returned empty content (finish_reason={finish_reason})")
-            return {"events": [], "error": f"Model returned empty content (finish_reason={finish_reason})"}
-        print(f"Event extractor raw ({len(raw)} chars): {raw[:200]}")
+            raw: str = ("".join(content_parts).strip() or "".join(reasoning_parts).strip())
+            if not raw:
+                last_error = f"Model '{model_name}' returned empty content (finish_reason={finish_reason})"
+                print(f"Event extractor warning: {last_error}")
+                if idx < len(candidates) - 1:
+                    print(f"Failing over to next model ({candidates[idx + 1]})...")
+                continue
 
-        # Robustly extract JSON if wrapped in markdown code fences or conversational text
-        import re
-        json_match = re.search(r'\{.*\}', raw, re.DOTALL)
-        if json_match:
-            raw = json_match.group(0)
-        else:
-            # Fallback if the regex fails (e.g., if there are no braces, though unlikely)
-            if raw.startswith("```"):
-                raw = raw.split("```")[1]
-                if raw.startswith("json"):
-                    raw = raw[4:]
-                raw = raw.strip()
+            print(f"Event extractor [{model_name}] raw ({len(raw)} chars): {raw[:200]}")
 
-        data = json.loads(raw)
-        events = data.get("events", [])
-        if isinstance(events, list) and len(events) > 1:
-            data["events"] = deduplicate_events(events)
-        return data
+            # Robustly extract JSON if wrapped in markdown code fences or conversational text
+            json_match = re.search(r'\{.*\}', raw, re.DOTALL)
+            if json_match:
+                raw_json = json_match.group(0)
+            elif raw.startswith("```"):
+                raw_json = raw.split("```")[1]
+                if raw_json.startswith("json"):
+                    raw_json = raw_json[4:]
+                raw_json = raw_json.strip()
+            else:
+                raw_json = raw
 
-    except json.JSONDecodeError as exc:
-        print(f"JSON parse error: {exc}")
-        return {"events": [], "error": f"Model returned invalid JSON: {exc}"}
-    except Exception as exc:
-        print(f"Event extraction API error: {exc}")
-        return {"events": [], "error": str(exc)}
+            data = json.loads(raw_json)
+            events = data.get("events", [])
+            if isinstance(events, list) and len(events) > 1:
+                data["events"] = deduplicate_events(events)
+            return data
+
+        except json.JSONDecodeError as exc:
+            last_error = f"Model '{model_name}' returned invalid JSON: {exc}"
+            print(f"JSON parse error on '{model_name}': {exc}")
+            if idx < len(candidates) - 1:
+                print(f"Failing over to next model ({candidates[idx + 1]})...")
+            continue
+        except Exception as exc:
+            last_error = f"{model_name}: {exc}"
+            print(f"Event extraction API error on '{model_name}': {exc}")
+            if idx < len(candidates) - 1:
+                print(f"Failing over to next model ({candidates[idx + 1]})...")
+                time.sleep(1)
+            continue
+
+    return {"events": [], "error": f"All models failed. Last error: {last_error}"}
 
 def deduplicate_events(events: list[dict]) -> list[dict]:
     """In-memory deduplication of extracted events within a search response.
