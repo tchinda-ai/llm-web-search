@@ -43,6 +43,7 @@ def _nvidia_client() -> OpenAI:
     return OpenAI(
         base_url="https://integrate.api.nvidia.com/v1",
         api_key=NVIDIA_API_KEY,
+        timeout=90.0,
     )
 
 
@@ -137,21 +138,55 @@ def extract_events(context: str, prompt: str) -> dict:
     ]
 
     try:
-        response = _create_completion_with_retry(
-            _nvidia_client(),
-            model=NVIDIA_MODEL,
-            messages=messages,
-            temperature=0.1,   # deterministic JSON output
-            top_p=0.7,
-            max_tokens=6144,   # allow large event lists without mid-stream JSON truncation
-            stream=False,      # must be synchronous — we parse the full response
-        )
-        choice = response.choices[0]
-        msg = choice.message
-        raw: str = (msg.content or getattr(msg, "reasoning_content", None) or "").strip()
+        # Use streaming internally to keep the HTTP connection alive and prevent
+        # NVIDIA NIM API gateway HTTP 504 timeouts on long reasoning/JSON generations.
+        content_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        finish_reason = None
+
+        max_retries = 3
+        for attempt in range(max_retries):
+            content_parts.clear()
+            reasoning_parts.clear()
+            finish_reason = None
+            try:
+                stream = _nvidia_client().chat.completions.create(
+                    model=NVIDIA_MODEL,
+                    messages=messages,
+                    temperature=0.1,   # deterministic JSON output
+                    top_p=0.7,
+                    max_tokens=3072,   # enough for structured event lists without runaway thinking
+                    stream=True,
+                )
+                for chunk in stream:
+                    if not chunk.choices:
+                        continue
+                    choice = chunk.choices[0]
+                    if choice.finish_reason:
+                        finish_reason = choice.finish_reason
+                    delta = choice.delta
+                    if getattr(delta, "content", None):
+                        content_parts.append(delta.content)
+                    if getattr(delta, "reasoning_content", None):
+                        reasoning_parts.append(delta.reasoning_content)
+                break
+            except Exception as exc:
+                err_str = str(exc)
+                is_transient = any(msg in err_str for msg in [
+                    "Connection", "RemoteDisconnected", "timeout", "timed out",
+                    "500", "502", "503", "504", "RateLimitError", "429"
+                ])
+                if attempt < max_retries - 1 and is_transient:
+                    sleep_secs = 2 * (attempt + 1)
+                    print(f"NVIDIA API transient error ({err_str}). Retrying in {sleep_secs}s (attempt {attempt + 1}/{max_retries})...")
+                    time.sleep(sleep_secs)
+                    continue
+                raise
+
+        raw: str = ("".join(content_parts).strip() or "".join(reasoning_parts).strip())
         if not raw:
-            print(f"Event extractor warning: Model returned empty content (finish_reason={choice.finish_reason})")
-            return {"events": [], "error": f"Model returned empty content (finish_reason={choice.finish_reason})"}
+            print(f"Event extractor warning: Model returned empty content (finish_reason={finish_reason})")
+            return {"events": [], "error": f"Model returned empty content (finish_reason={finish_reason})"}
         print(f"Event extractor raw ({len(raw)} chars): {raw[:200]}")
 
         # Robustly extract JSON if wrapped in markdown code fences or conversational text

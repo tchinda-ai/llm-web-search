@@ -103,7 +103,7 @@ def build_context_from_crawl(
     results: list[CrawlResult],
     prompt: str,
     snippet_context: str = "",
-    max_chars: int = 28000,
+    max_chars: int = 14000,
 ) -> tuple[str, list[str]]:
     """Assembles a ranked context string directly from crawl results.
 
