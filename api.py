@@ -23,7 +23,7 @@ from typing import Generator
 
 from flask import Flask, Response, jsonify, request, stream_with_context
 
-from core.config import NVIDIA_API_KEY, NVIDIA_MODEL, SEARCH_PROVIDER, SEARXNG_URL, SERPER_API_KEY
+from core.config import NVIDIA_API_KEY, NVIDIA_FALLBACK_MODELS, NVIDIA_MODEL, SEARCH_PROVIDER, SEARXNG_URL, SERPER_API_KEY
 from core.crawler import build_context_from_crawl, crawl_webpages
 from core.llm import call_llm, extract_events, is_event_query, generate_search_variants
 from core.search import enrich_query, get_web_urls, get_web_urls_multi
@@ -88,6 +88,7 @@ def health():
     return jsonify({
         "status": "ok",
         "model": NVIDIA_MODEL,
+        "fallback_models": NVIDIA_FALLBACK_MODELS,
         "search_provider": active_provider,
         "serper_configured": bool(SERPER_API_KEY),
         "searxng_url": SEARXNG_URL,
